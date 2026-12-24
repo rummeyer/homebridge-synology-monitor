@@ -189,6 +189,9 @@ const UPS_STATES: Record<string, UpsState> = {
   usb_ups_status_low_batt: 'low',
 };
 
+/** Whether the UPS said what it is doing: on mains, on battery or low. */
+export const upsKnown = (ups: Ups): boolean => ups.state === 'online' || ups.state === 'battery' || ups.state === 'low';
+
 /**
  * `SYNO.Core.ExternalDevice.UPS` `get`: whether there is a UPS and what it is
  * doing. Anything not understood is unknown rather than fine. Only the fields

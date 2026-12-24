@@ -12,11 +12,17 @@ import { describe, DsmClient, DsmError } from './dsm.ts';
 import { reachable as tcpReachable, wake as sendWake } from './network.ts';
 import { PowerTracker } from './power.ts';
 import type { PowerState } from './power.ts';
-import { readInfo, readStatus, readStorage, readUpdate, readUtilization } from './readings.ts';
-import type { Readings } from './readings.ts';
+import { readInfo, readStatus, readStorage, readUpdate, readUps, readUtilization, upsKnown } from './readings.ts';
+import type { Readings, Ups } from './readings.ts';
 
-/** How often to ask DSM whether an update is waiting; it checks only daily itself. */
+/**
+ * How often to ask DSM whether an update is waiting; it checks only daily itself.
+ * Also how long after DSM said there is no UPS before asking for one again.
+ */
 export const UPDATE_CHECK_MS = 6 * 3600 * 1000;
+
+/** DSM's codes after which a NAS that never had a UPS is not asked again for a while. */
+const NO_UPS_CODES = new Set([102, 103, 104, 105, 106, 107, 119]);
 
 /** What the dashboard is sent about one NAS. */
 export interface NasSnapshot {
@@ -28,6 +34,8 @@ export interface NasSnapshot {
   updateAvailable?: boolean;
   /** Why the last reading failed while the NAS answered, if it did. */
   error?: string;
+  /** The UPS, once one was seen; not `live` when these are the last known. */
+  ups?: Ups & { live: boolean };
 }
 
 export interface MonitorDeps {
@@ -43,6 +51,10 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
   readings: Readings | undefined;
   updateAvailable: boolean | undefined;
   error: string | undefined;
+  /** What DSM last said about a UPS. */
+  ups: Ups | undefined;
+  /** Whether it said so in the last round. */
+  upsLive = false;
 
   readonly #log: Logging;
   readonly #dsm: DsmClient;
@@ -58,6 +70,14 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
    * minutes, and *update available* shown for six hours after it).
    */
   #lastUpdateCheck: number | undefined;
+  /** Whether a UPS has said what it is doing since the start; from then on it is asked every round. */
+  #upsSeen = false;
+  /** When DSM last had no UPS to tell of; unset while it is to be asked at the next reading. */
+  #lastUpsCheck: number | undefined;
+  /** What was last logged about the UPS and about failing to read it, so each change is logged once. */
+  #upsNoted: string | undefined;
+  #upsError: string | undefined;
+  #upsOnBattery = false;
   /** What was last logged about whether it answers, so each change is logged once. */
   #wasReachable: boolean | undefined;
 
@@ -104,6 +124,7 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
       readings: this.readings,
       updateAvailable: this.updateAvailable,
       error: this.error,
+      ups: this.#upsSeen && this.ups ? { ...this.ups, live: this.upsLive } : undefined,
     };
   }
 
@@ -164,11 +185,14 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
       this.#dsm.forget();
       this.error = undefined;
       this.#lastUpdateCheck = undefined;
+      this.upsLive = false;
+      this.#lastUpsCheck = undefined;
     }
     this.emit('update');
   }
 
   async #read(): Promise<void> {
+    let upsLive = false;
     try {
       const [info, utilization, storage, status] = [
         await this.#dsm.call('SYNO.DSM.Info', 2, 'getinfo'),
@@ -185,6 +209,8 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
         problems: [...readStatus(status), ...stored.problems],
         at: this.#now(),
       };
+      // Before the update check, which needs the internet: in a power cut the router may be off.
+      upsLive = await this.#readUps();
       const updated = before !== undefined && this.readings.version !== before;
       if (updated || this.#lastUpdateCheck === undefined || this.#now() - this.#lastUpdateCheck >= UPDATE_CHECK_MS) {
         this.updateAvailable = readUpdate(await this.#dsm.call('SYNO.Core.Upgrade.Server', 1, 'check'));
@@ -201,6 +227,65 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
         this.#log.warn(`${this.config.name}: could not read it: ${message}`);
       }
       this.error = message;
+    }
+    this.upsLive = upsLive;
+  }
+
+  /** Asks DSM about a UPS if it is time to, and says whether it answered. Never fails: nothing else depends on it. */
+  async #readUps(): Promise<boolean> {
+    const waiting = this.#lastUpsCheck !== undefined && this.#now() - this.#lastUpsCheck < UPDATE_CHECK_MS;
+    if (!this.config.sensors.ups || waiting) {
+      return false;
+    }
+    try {
+      this.ups = readUps(await this.#dsm.call('SYNO.Core.ExternalDevice.UPS', 1, 'get'));
+    } catch (error) {
+      const code = error instanceof DsmError ? error.code : undefined;
+      this.#lastUpsCheck = !this.#upsSeen && code !== undefined && NO_UPS_CODES.has(code) ? this.#now() : undefined;
+      const message = code === undefined ? (error as Error).message : describe(code);
+      if (message !== this.#upsError) {
+        const line = `${this.config.name}: could not read the UPS: ${message}`;
+        // A DSM without this API is no fault where no UPS was ever seen.
+        if (!this.#upsSeen && code !== undefined && code >= 102 && code <= 104) {
+          this.#log.debug(line);
+        } else {
+          this.#log.warn(line);
+        }
+        this.#upsError = message;
+      }
+      return false;
+    }
+    this.#upsError = undefined;
+    this.#noteUps(this.ups);
+    this.#lastUpsCheck = !this.#upsSeen && this.ups.state === 'none' ? this.#now() : undefined;
+    return true;
+  }
+
+  /** Logs what changed about the UPS since it was last logged. */
+  #noteUps(ups: Ups): void {
+    const name = this.config.name;
+    if (upsKnown(ups) && !this.#upsSeen) {
+      this.#upsSeen = true;
+      this.#log.info(`${name}: UPS found${ups.name ? `: ${ups.name}` : ''}`);
+    }
+    // Unplugged, or switched off in DSM, is the same to the user.
+    const state = ups.state === 'none' ? 'disconnected' : ups.state;
+    const noted = state === 'unknown' ? `unknown ${ups.status}` : state;
+    if (noted === this.#upsNoted) {
+      return;
+    }
+    this.#upsNoted = noted;
+    const charge = ups.charge === undefined ? '' : `, ${ups.charge} %`;
+    if (state === 'battery' || state === 'low') {
+      this.#upsOnBattery = true;
+      this.#log.warn(`${name}: UPS ${state === 'low' ? 'battery low' : 'on battery'}${charge}`);
+    } else if (state === 'online' && this.#upsOnBattery) {
+      this.#upsOnBattery = false;
+      this.#log.info(`${name}: UPS back on mains power`);
+    } else if (state === 'disconnected' && this.#upsSeen) {
+      this.#log.warn(`${name}: UPS is no longer connected`);
+    } else if (state === 'unknown') {
+      this.#log.warn(`${name}: UPS status not known: ${ups.status ?? 'none given'}`);
     }
   }
 }

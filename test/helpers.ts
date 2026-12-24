@@ -76,6 +76,8 @@ export function fakeDsm(): FakeDsm {
     'SYNO.Storage.CGI.Storage.load_info': copy(FIXTURE.storage),
     'SYNO.Core.System.Status.get': copy(FIXTURE.status),
     'SYNO.Core.Upgrade.Server.check': copy(FIXTURE.upgrade),
+    // No UPS: an assumed shape, only the field that says so.
+    'SYNO.Core.ExternalDevice.UPS.get': { enable: false },
     'SYNO.Core.System.shutdown': {},
     'SYNO.Core.System.reboot': {},
   };
