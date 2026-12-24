@@ -140,6 +140,11 @@
                   "title": "A humidity sensor per volume, showing how full it is",
                   "type": "boolean",
                   "default": true
+                },
+                "ups": {
+                  "title": "UPS — whether it is on battery and how full it is",
+                  "type": "boolean",
+                  "default": true
                 }
               }
             }
@@ -230,7 +235,8 @@
             "nas[].sensors.update",
             "nas[].sensors.restart",
             "nas[].sensors.disks",
-            "nas[].sensors.volumes"
+            "nas[].sensors.volumes",
+            "nas[].sensors.ups"
           ]
         }
       ]

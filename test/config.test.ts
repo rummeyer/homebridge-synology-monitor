@@ -26,6 +26,8 @@ test('every accessory is on unless switched off', () => {
   const { nas } = readNas({ ...minimal, sensors: { restart: false, disks: 'no' } }, 0);
   assert.equal(nas!.sensors.restart, false);
   assert.equal(nas!.sensors.disks, true, 'a value that is not true or false is the default');
+  assert.equal(nas!.sensors.ups, true, 'on unless switched off');
+  assert.equal(readNas({ ...minimal, sensors: { ups: false } }, 0).nas!.sensors.ups, false);
 });
 
 test('HTTP defaults to port 5000', () => {
