@@ -8,14 +8,16 @@
  * - DSM Update: an occupancy sensor, occupied while an update is waiting
  * - Restart: a switch that restarts the NAS and turns itself off again
  * - a temperature sensor per drive, and a humidity sensor per volume with how full it is
+ * - UPS: a contact sensor that is open while a UPS connected to the NAS is on
+ *   battery, and a battery with its charge; both only once the UPS said so
  *
  * While the NAS is off its sensors say they are not active, and keep their
- * last values.
+ * last values. A battery cannot say so in HomeKit, and keeps its own.
  */
 import type { API, Characteristic as CharacteristicType, Logging, PlatformAccessory, Service as ServiceType, WithUUID } from 'homebridge';
 
 import type { NasMonitor } from './monitor.ts';
-import { firmwareRevision } from './readings.ts';
+import { firmwareRevision, upsKnown } from './readings.ts';
 
 /** What is kept about the accessory between restarts, for services that depend on what DSM said. */
 interface Context {
@@ -178,10 +180,72 @@ export class NasAccessory {
     for (const volume of readings?.volumes ?? []) {
       this.#find(Service.HumiditySensor, `volume:${volume.id}`)?.updateCharacteristic(Characteristic.CurrentRelativeHumidity, volume.usedPercent);
     }
+    this.#syncUps();
     for (const service of this.#accessory.services) {
       if (LIVE_SENSORS.has(service.subtype ?? '') || isPart(service.subtype)) {
         service.updateCharacteristic(Characteristic.StatusActive, live);
       }
+    }
+  }
+
+  /**
+   * The UPS's services. Each is added only with a first real value, as HAP's
+   * own would read as mains power and an empty battery, and kept when the UPS
+   * goes away, so automations survive; only the settings remove them. What the
+   * UPS does not say changes no value.
+   */
+  #syncUps(): void {
+    const { Service, Characteristic } = this.#api.hap;
+    const { ups, upsLive, config } = this.#monitor;
+    if (!config.sensors.ups) {
+      this.#service(Service.ContactSensor, 'ups', 'UPS On Battery', false);
+      this.#service(Service.Battery, 'ups-battery', 'UPS Battery', false);
+      return;
+    }
+    const known = upsLive && ups !== undefined && upsKnown(ups) ? ups : undefined;
+    let sensor = this.#find(Service.ContactSensor, 'ups');
+    let battery = this.#find(Service.Battery, 'ups-battery');
+    if (known) {
+      sensor ??= this.#service(Service.ContactSensor, 'ups', 'UPS On Battery', true);
+      if (known.charge !== undefined) {
+        battery ??= this.#service(Service.Battery, 'ups-battery', 'UPS Battery', true);
+      }
+    }
+    sensor?.updateCharacteristic(Characteristic.StatusActive, known !== undefined);
+    // Answered, but not saying: a fault. Not answered: only not active.
+    if (upsLive) {
+      sensor?.updateCharacteristic(
+        Characteristic.StatusFault,
+        known ? Characteristic.StatusFault.NO_FAULT : Characteristic.StatusFault.GENERAL_FAULT,
+      );
+    }
+    if (!known) {
+      return;
+    }
+    const low =
+      known.state === 'low' ? Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW : Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL;
+    sensor?.updateCharacteristic(
+      Characteristic.ContactSensorState,
+      known.state === 'online'
+        ? Characteristic.ContactSensorState.CONTACT_DETECTED
+        : Characteristic.ContactSensorState.CONTACT_NOT_DETECTED,
+    );
+    sensor?.updateCharacteristic(Characteristic.StatusLowBattery, low);
+    if (!battery) {
+      return;
+    }
+    battery.updateCharacteristic(Characteristic.StatusLowBattery, low);
+    if (known.charge !== undefined) {
+      battery.updateCharacteristic(Characteristic.BatteryLevel, known.charge);
+    }
+    // DSM does not say whether it charges: on mains and not full, it is taken to.
+    if (known.state !== 'online') {
+      battery.updateCharacteristic(Characteristic.ChargingState, Characteristic.ChargingState.NOT_CHARGING);
+    } else if (known.charge !== undefined) {
+      battery.updateCharacteristic(
+        Characteristic.ChargingState,
+        known.charge < 100 ? Characteristic.ChargingState.CHARGING : Characteristic.ChargingState.NOT_CHARGING,
+      );
     }
   }
 
