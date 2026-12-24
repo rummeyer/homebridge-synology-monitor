@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { firmwareRevision, number, readInfo, readStatus, readStorage, readUpdate, readUtilization } from '../src/readings.ts';
-import { copy, FIXTURE } from './helpers.ts';
+import { firmwareRevision, number, readInfo, readStatus, readStorage, readUpdate, readUps, readUtilization } from '../src/readings.ts';
+import { copy, FIXTURE, UPS_FIXTURE } from './helpers.ts';
 
 test('the model, DSM version, system temperature and uptime', () => {
   assert.deepEqual(readInfo(FIXTURE.info), {
@@ -115,4 +115,57 @@ test('an empty or odd answer reads as nothing rather than failing', () => {
   assert.deepEqual(readStorage(null), { volumes: [], disks: [], problems: [] });
   assert.deepEqual(readStorage({ volumes: 'x', disks: [null] }).disks.length, 1);
   assert.equal(readInfo('nonsense').model, undefined);
+});
+
+/** The recorded answer with *changes*. */
+const ups = (changes: Record<string, unknown> = {}) => readUps({ ...UPS_FIXTURE.get, ...changes });
+
+test('a UPS on mains, as a DS225+ answers: its name trimmed, its charge and runtime', () => {
+  assert.deepEqual(readUps(UPS_FIXTURE.get), {
+    state: 'online',
+    status: 'usb_ups_status_online',
+    name: 'APC Back-UPS ES 650G1',
+    charge: 100,
+    runtimeSeconds: 28064,
+  });
+});
+
+test('each state of a UPS, and any other word for it is unknown rather than fine', () => {
+  assert.equal(ups({ status: 'usb_ups_status_battery' }).state, 'battery');
+  assert.equal(ups({ status: 'usb_ups_status_low_batt' }).state, 'low');
+  for (const status of ['usb_ups_status_off', 'usb_ups_status_unknown', 'usb_ups_status_new', 'online', 'toString', '', undefined, 1]) {
+    assert.equal(ups({ status }).state, 'unknown', String(status));
+  }
+});
+
+test('a charge or runtime the UPS does not give is left out, not clamped', () => {
+  for (const charge of [-1, 255, 101, '', 'full', undefined, null]) {
+    assert.equal(ups({ charge }).charge, undefined, String(charge));
+  }
+  assert.equal(ups({ charge: '62' }).charge, 62);
+  assert.equal(ups({ charge: 61.6 }).charge, 62);
+  assert.equal(ups({ charge: 0 }).charge, 0);
+  for (const runtime of [-1, 'long', undefined]) {
+    assert.equal(ups({ runtime }).runtimeSeconds, undefined, String(runtime));
+  }
+});
+
+test('no UPS set up, an unplugged one, and an answer that does not say', () => {
+  assert.equal(ups({ enable: false }).state, 'none');
+  assert.equal(ups({ enable: false }).charge, undefined);
+  assert.equal(ups({ enable: 'yes' }).state, 'unknown');
+  const unplugged = ups({ usb_ups_connect: false });
+  assert.equal(unplugged.state, 'disconnected');
+  assert.equal(unplugged.charge, undefined);
+  assert.equal(unplugged.runtimeSeconds, undefined);
+  assert.equal(ups({ usb_ups_connect: undefined }).state, 'unknown');
+  for (const answer of [null, {}, 'nonsense']) {
+    assert.equal(readUps(answer).state, 'unknown');
+  }
+});
+
+test('a UPS reached over the network goes by its status alone', () => {
+  for (const mode of ['SNMP', 'SLAVE']) {
+    assert.equal(ups({ mode, usb_ups_connect: false }).state, 'online', mode);
+  }
 });

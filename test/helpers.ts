@@ -1,5 +1,5 @@
 /**
- * What the tests share: the recorded DS920+ answers, a DSM that answers
+ * What the tests share: the recorded DS920+ and UPS answers, a DSM that answers
  * from them, a log that keeps its lines, and a NAS's settings.
  */
 import { readFileSync } from 'node:fs';
@@ -11,6 +11,8 @@ import type { NasConfig } from '../src/config.ts';
 import type { Params, Transport } from '../src/dsm.ts';
 
 export const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/ds920.json', import.meta.url), 'utf8')) as Record<string, any>;
+
+export const UPS_FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/ups.json', import.meta.url), 'utf8')) as Record<string, any>;
 
 /** A deep copy, so a test can change it without touching the others. */
 export const copy = <T>(value: T): T => structuredClone(value);
