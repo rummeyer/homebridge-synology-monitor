@@ -29,7 +29,8 @@
 from a tile in the Home app, a scene or Siri. Beside it, the NAS tells HomeKit
 how it is doing: its **temperature**, its **CPU and memory load**, whether
 its **storage** is healthy, how full its **volumes** are, how warm each
-**drive** runs, and whether a **DSM update** is waiting. A storage problem
+**drive** runs, whether a **DSM update** is waiting and, with a **UPS**
+connected to the NAS, whether the power has failed. A storage problem
 reaches your phone as a critical alert.
 
 Everything comes from the NAS itself, through the **DSM Web API** — no
@@ -71,10 +72,21 @@ part can be switched off in the settings.
 | **Restart** | Switch | Restarts the NAS, and turns itself off again |
 | **Drive 1** … **Cache device 1** … | Temperature sensor | One per drive, the M.2 cache drives too |
 | **Volume 1** … | Humidity sensor | One per volume; its humidity is how full it is, in % |
+| **UPS** | Contact sensor and battery | Open while the UPS is on battery; its charge and low battery warning |
 
 HomeKit has no service for a load or a fill level, so a fan and a humidity
 sensor stand in: their numbers are the ones DSM's Resource Monitor and Storage
 Manager show. Tapping a fan changes nothing; it goes back.
+
+**The UPS** needs UPS support switched on in DSM, under *Control Panel →
+Hardware & Power → UPS*. **UPS On Battery** and **UPS Battery** appear once DSM
+says what the UPS is doing — with a UPS already connected, right after
+upgrading. A UPS that gives no charge gets the sensor only. Unplug it, or
+switch UPS support off, and they stay, the sensor inactive and faulted, so
+automations survive. HomeKit's battery cannot say it is out of date: it keeps
+its last level. Changes are seen at the next poll, so a shorter power cut can
+be missed. Tested with one USB UPS on mains power; on battery, unplugged and
+network UPSs are untested.
 
 **Power that does not flip back.** A NAS just woken takes minutes before DSM
 answers, and one just shut down answers for a while yet. So after a wake the
@@ -84,7 +96,8 @@ gone away and come back.
 
 **While the NAS is off,** the fans stop and the sensors say they are not
 active, keeping their last values. The drives and volumes stay in HomeKit,
-with their names, until the next reading.
+with their names, until the next reading. A NAS shut down by a long power cut
+leaves **UPS On Battery** open until it is back.
 
 ### Ideas for automations
 
@@ -93,13 +106,15 @@ with their names, until the next reading.
 - *When the CPU fan runs above 80 %* — turn on a light, to see a long
   indexing or backup job.
 - *When DSM Update is occupied* — a reminder in the morning.
+- *When UPS On Battery opens* — notify everyone. It reaches you only while
+  Homebridge, the router and the home hub stay powered.
 
 ## Dashboard
 
 A web page with every NAS, for a phone, a tablet on the wall or a desk —
 without logging in to Homebridge: whether the NAS is on and for how long, its
-temperature, CPU, memory, storage, each volume and drive, and whether DSM is
-up to date. Below them, **Power on**, **Shut down** and **Restart**: each
+temperature, CPU, memory, storage, the UPS's charge and runtime, each volume
+and drive, and whether DSM is up to date. Below them, **Power on**, **Shut down** and **Restart**: each
 needs a second press within four seconds, so a stray tap does nothing.
 
 It opens in the **Home** look, after Apple's Home app — glass tiles on a
@@ -129,7 +144,7 @@ only shows.
 
 - **Homebridge 2** and **Node.js 22.18, 24 or 26**
 - A Synology NAS with **DSM 7**. DSM 6.2 has the same API and is expected to
-  work. Tested on a DS920+ with DSM 7.4.
+  work. Tested on a DS920+ with DSM 7.4; the UPS on a DS225+ with DSM 7.4.
 - A DSM account in the **administrators** group, **without 2-step
   verification** — shutting down and restarting need an administrator
 - For the Power switch to turn the NAS **on**: Wake-on-LAN enabled on the NAS,
@@ -208,7 +223,7 @@ config.json:
 | `broadcast` | `255.255.255.255` | Where the Wake-on-LAN packet goes; the network's own, such as `192.168.1.255`, if the default does not reach the NAS |
 | `startupSeconds` | 180 | How long Power stays on after a wake before DSM must answer |
 | `shutdownSeconds` | 120 | How long Power stays off after a shutdown while DSM still answers |
-| `sensors` | all `true` | `temperature`, `cpu`, `memory`, `storage`, `update`, `restart`, `disks`, `volumes`: `false` leaves that accessory out |
+| `sensors` | all `true` | `temperature`, `cpu`, `memory`, `storage`, `update`, `restart`, `disks`, `volumes`, `ups`: `false` leaves that accessory out |
 | `pollSeconds` | 30 | How often each NAS is asked, at least 10 |
 | `dashboard` | `false` | The dashboard |
 | `dashboardPort` | 8583 | Its port |
@@ -222,10 +237,12 @@ writes nothing else.
 - **Is it on?** Every poll opens a TCP connection to DSM's port. Whether it
   connects is whether the NAS is on — the same as a ping, without needing
   raw sockets.
-- **Readings.** While it is on, the plugin asks DSM five things: its info
+- **Readings.** While it is on, the plugin asks DSM up to six things: its info
   (model, DSM version, temperature, uptime), the utilization (CPU, memory),
-  the storage (volumes, pools, drives), the system status and — every six
-  hours — whether an update is waiting. About 30 KB a poll.
+  the storage (volumes, pools, drives), the system status, the UPS and — every
+  six hours — whether an update is waiting. About 30 KB a poll. While DSM has
+  no UPS to tell of, it is asked for one only at the start, after the NAS is
+  back and every six hours.
 - **One session.** It logs in once and keeps the session while it works,
   logging in again only when DSM ends it. The session is named
   *SynologyMonitor* in DSM's list of connections. Requests are POSTed, so the
@@ -275,6 +292,10 @@ before it can log in. It reads again by itself once it can.
 
 **The sensors show "Not responding" or old values**: the NAS is off, or the
 Homebridge machine cannot reach it. The Power switch says which.
+
+**No UPS shown**: is UPS support on under *Control Panel → Hardware & Power →
+UPS*, and **UPS** ticked in the plugin's settings? A UPS plugged in since the
+start can take six hours to appear; restarting the child bridge asks at once.
 
 **The dashboard does not open**: is **Dashboard** ticked, and the child
 bridge restarted since? The log says `Dashboard on port 8583` when it is up,

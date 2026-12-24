@@ -4,8 +4,8 @@ import { after, before, test } from 'node:test';
 
 import { Dashboard } from '../src/dashboard.ts';
 import { DsmClient } from '../src/dsm.ts';
-import { NasMonitor } from '../src/monitor.ts';
-import { fakeDsm, nasConfig, testLog } from './helpers.ts';
+import { NasMonitor, UPDATE_CHECK_MS } from '../src/monitor.ts';
+import { fakeDsm, nasConfig, testLog, UPS_FIXTURE } from './helpers.ts';
 
 const dsm = fakeDsm();
 const net = { up: true, woken: 0 };
@@ -108,4 +108,29 @@ test('with the buttons switched off, the page is read only', async () => {
 
 test('other methods are refused', async () => {
   assert.equal((await ask('DELETE', '/state')).status, 405);
+});
+
+test('the state has a UPS only once there is one, and nothing of it but what the page shows', async () => {
+  const nas = fakeDsm();
+  const clock = { now: 1_000_000 };
+  const its = new NasMonitor(nasConfig(), testLog(), {
+    dsm: new DsmClient(nasConfig(), nas),
+    reachable: async () => true,
+    now: () => clock.now,
+  });
+  const page = new Dashboard({ monitors: () => [its], controls: false });
+  await its.poll();
+  assert.equal('ups' in JSON.parse(JSON.stringify(page.state())).nas[0], false);
+
+  nas.data['SYNO.Core.ExternalDevice.UPS.get'] = { ...UPS_FIXTURE.get, serial: 'SERIAL-1', snmp_community: 'public', ACL_list: ['192.0.2.1'] };
+  clock.now += UPDATE_CHECK_MS;
+  await its.poll();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.state())).nas[0].ups, {
+    state: 'online',
+    status: 'usb_ups_status_online',
+    name: 'APC Back-UPS ES 650G1',
+    charge: 100,
+    runtimeSeconds: 28064,
+    live: true,
+  });
 });

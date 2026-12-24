@@ -23,6 +23,8 @@ export interface Sensors {
   disks: boolean;
   /** A humidity sensor per volume, its humidity how full the volume is. */
   volumes: boolean;
+  /** A contact sensor that is open while a UPS connected to the NAS is on battery, and its battery. */
+  ups: boolean;
 }
 
 /** One NAS as the plugin uses it. */
@@ -76,9 +78,10 @@ export const DEFAULT_SENSORS: Sensors = {
   restart: true,
   disks: true,
   volumes: true,
+  ups: true,
 };
 
-/** Poll no faster than this: DSM answers each round with five requests. */
+/** Poll no faster than this: DSM answers each round with up to six requests. */
 export const MIN_POLL_SECONDS = 10;
 
 const MAC = /^([0-9a-f]{2})[:-]?([0-9a-f]{2})[:-]?([0-9a-f]{2})[:-]?([0-9a-f]{2})[:-]?([0-9a-f]{2})[:-]?([0-9a-f]{2})$/i;

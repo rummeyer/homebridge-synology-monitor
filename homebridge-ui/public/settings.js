@@ -26,6 +26,7 @@
     ['restart', 'Restart', 'A switch that restarts the NAS'],
     ['disks', 'Drives', 'A temperature sensor per drive'],
     ['volumes', 'Volumes', 'A humidity sensor per volume: how full it is'],
+    ['ups', 'UPS', 'On battery and charge of a UPS connected to the NAS'],
   ];
   const MAC = /^([0-9a-f]{2}[:-]?){5}[0-9a-f]{2}$/i;
 

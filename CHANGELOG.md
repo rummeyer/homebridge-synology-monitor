@@ -6,6 +6,15 @@ adheres to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A UPS connected to the NAS: **UPS On Battery**, a contact sensor that is open
+  while the UPS is on battery, **UPS Battery** with its charge and low battery
+  warning, and a dashboard tile with its runtime. On by default, and added only
+  when DSM has a UPS: with one, the two appear after upgrading. Read through
+  the DSM Web API; its settings are never changed. Tested with one USB UPS on
+  mains power.
+
 ## [1.4.5] — 2026-11-25
 
 ### Fixed

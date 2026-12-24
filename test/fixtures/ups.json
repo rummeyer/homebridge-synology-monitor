@@ -1,0 +1,13 @@
+{
+  "_comment": "SYNO.Core.ExternalDevice.UPS get, recorded from a DS225+ on DSM 7.4.1 with an APC UPS on USB, on mains; trimmed to the fields the plugin reads.",
+  "get": {
+    "enable": true,
+    "mode": "USB",
+    "manufacture": "APC\n",
+    "model": "Back-UPS ES 650G1\n",
+    "status": "usb_ups_status_online",
+    "charge": 100,
+    "runtime": 28064,
+    "usb_ups_connect": true
+  }
+}
