@@ -12,11 +12,12 @@ function setUp(overrides: Parameters<typeof nasConfig>[0] = {}) {
   const clock = { now: 1_000_000 };
   const net = { up: true, woken: [] as string[] };
   /** A test's own answer to the UPS request, such as one that never comes. */
-  const slow: { ups?: () => Promise<unknown> } = {};
+  const slow: { ups?: () => Promise<unknown>; update?: () => Promise<unknown> } = {};
   const monitor = new NasMonitor(nasConfig(overrides), log, {
-    dsm: new DsmClient(nasConfig(overrides), (params) =>
-      slow.ups && params.api === 'SYNO.Core.ExternalDevice.UPS' ? slow.ups() : dsm(params),
-    ),
+    dsm: new DsmClient(nasConfig(overrides), (params) => {
+      const own = params.api === 'SYNO.Core.ExternalDevice.UPS' ? slow.ups : params.api === 'SYNO.Core.Upgrade.Server' ? slow.update : undefined;
+      return own ? own() : dsm(params);
+    }),
     reachable: async () => net.up,
     wake: async (mac, broadcast) => void net.woken.push(`${mac}@${broadcast}`),
     now: () => clock.now,
@@ -269,7 +270,8 @@ test('each change of the UPS is logged once, and every listener is told after ea
     answer({ status: `usb_ups_status_${status}`, charge });
     await monitor.poll();
   }
-  assert.deepEqual(seen, ['online', 'battery', 'battery', 'low', 'online', 'online']);
+  // The first round tells twice: once before the update check, due at the start.
+  assert.deepEqual(seen, ['online', 'online', 'battery', 'battery', 'low', 'online', 'online']);
   assert.deepEqual(upsLines(log), [
     'info: Diskstation: UPS found: APC Back-UPS ES 650G1',
     'warn: Diskstation: UPS on battery, 98 %',
@@ -428,4 +430,78 @@ test('a slow UPS request holds up neither the Power switch nor starts a second r
   await Promise.all(rounds);
   assert.equal(requests, 1);
   assert.equal(monitor.upsLive, true);
+});
+
+test('a session refused for the UPS is tried again after five minutes, even once one was seen', async () => {
+  const { monitor, dsm, clock } = withUps();
+  await monitor.poll();
+  dsm.errors[UPS] = Array(20).fill(119);
+  await monitor.poll();
+  const [requests, logins] = [asked(dsm).length, dsm.logins];
+  await monitor.poll();
+  clock.now += 5 * 60_000 - 1;
+  await monitor.poll();
+  assert.deepEqual([asked(dsm).length, dsm.logins], [requests, logins]);
+  assert.equal(monitor.upsLive, false);
+  clock.now += 1;
+  dsm.errors[UPS] = [];
+  await monitor.poll();
+  assert.equal(monitor.upsLive, true);
+});
+
+test('a session refused where no UPS was seen is tried again after five minutes, not six hours', async () => {
+  for (const code of [106, 107, 119]) {
+    const { monitor, dsm, clock } = withUps();
+    dsm.errors[UPS] = [code, code];
+    await monitor.poll();
+    clock.now += 5 * 60_000;
+    await monitor.poll();
+    assert.equal(monitor.upsLive, true, String(code));
+  }
+});
+
+test('a slow update check does not hold back that the power failed', async () => {
+  const { monitor, clock, slow, answer } = withUps();
+  await monitor.poll();
+  answer({ status: 'usb_ups_status_battery' });
+  let answered: (value: unknown) => void = () => undefined;
+  slow.update = () => new Promise((resolve) => (answered = resolve));
+  const told: unknown[] = [];
+  monitor.on('update', () => told.push([monitor.ups?.state, monitor.upsLive]));
+  clock.now += UPDATE_CHECK_MS;
+  const round = monitor.poll();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(told, [['battery', true]], 'told while the check is still open');
+  answered({ success: true, data: {} });
+  await round;
+  assert.equal(told.length, 2);
+});
+
+test('a UPS connected again, and one read again, are each said once', async () => {
+  const { monitor, dsm, log, answer } = withUps();
+  await monitor.poll();
+  answer({ usb_ups_connect: false });
+  await monitor.poll();
+  answer();
+  await monitor.poll();
+  await monitor.poll();
+  dsm.errors[UPS] = [117];
+  await monitor.poll();
+  await monitor.poll();
+  await monitor.poll();
+  assert.deepEqual(upsLines(log).slice(1), [
+    'warn: Diskstation: UPS is no longer connected',
+    'info: Diskstation: UPS connected again',
+    'warn: Diskstation: could not read the UPS: error 117',
+    'info: Diskstation: reading the UPS again',
+  ]);
+});
+
+test('a DSM without the UPS API that gets one later does not say it is reading again', async () => {
+  const { monitor, dsm, log, clock } = withUps();
+  dsm.errors[UPS] = [102];
+  await monitor.poll();
+  clock.now += UPDATE_CHECK_MS;
+  await monitor.poll();
+  assert.deepEqual(upsLines(log), ['info: Diskstation: UPS found: APC Back-UPS ES 650G1']);
 });

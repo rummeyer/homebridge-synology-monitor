@@ -18,6 +18,7 @@ import type { API, Characteristic as CharacteristicType, Logging, PlatformAccess
 
 import type { NasMonitor } from './monitor.ts';
 import { firmwareRevision, upsKnown } from './readings.ts';
+import type { Ups } from './readings.ts';
 
 /** What is kept about the accessory between restarts, for services that depend on what DSM said. */
 interface Context {
@@ -205,6 +206,7 @@ export class NasAccessory {
     const known = upsLive && ups !== undefined && upsKnown(ups) ? ups : undefined;
     let sensor = this.#find(Service.ContactSensor, 'ups');
     let battery = this.#find(Service.Battery, 'ups-battery');
+    const had = this.#accessory.services.length;
     if (known) {
       sensor ??= this.#service(Service.ContactSensor, 'ups', 'UPS On Battery', true);
       if (known.charge !== undefined) {
@@ -231,9 +233,17 @@ export class NasAccessory {
         : Characteristic.ContactSensorState.CONTACT_NOT_DETECTED,
     );
     sensor?.updateCharacteristic(Characteristic.StatusLowBattery, low);
-    if (!battery) {
-      return;
+    if (battery) {
+      this.#fillBattery(battery, known, low);
     }
+    // A service just added is saved now it is filled, so a restart brings it back.
+    if (this.#accessory.services.length > had) {
+      this.#api.updatePlatformAccessories([this.#accessory]);
+    }
+  }
+
+  #fillBattery(battery: ServiceType, known: Ups, low: number): void {
+    const { Characteristic } = this.#api.hap;
     battery.updateCharacteristic(Characteristic.StatusLowBattery, low);
     if (known.charge !== undefined) {
       battery.updateCharacteristic(Characteristic.BatteryLevel, known.charge);

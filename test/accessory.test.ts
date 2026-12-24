@@ -14,7 +14,22 @@ import { NasMonitor } from '../src/monitor.ts';
 import { copy, fakeDsm, FIXTURE, nasConfig, testLog, UPS_FIXTURE } from './helpers.ts';
 
 const { Characteristic, Service } = hap;
-const api = { hap } as unknown as API;
+/** Each time the plugin had Homebridge save an accessory: the accessory, and what its UPS services then showed. */
+const saved: { accessory: PlatformAccessory; ups: unknown[] }[] = [];
+const api = {
+  hap,
+  updatePlatformAccessories: (accessories: PlatformAccessory[]) => {
+    for (const accessory of accessories) {
+      saved.push({
+        accessory,
+        ups: [
+          accessory.getServiceById(hap.Service.ContactSensor, 'ups')?.getCharacteristic(hap.Characteristic.ContactSensorState).value,
+          accessory.getServiceById(hap.Service.Battery, 'ups-battery')?.getCharacteristic(hap.Characteristic.BatteryLevel).value,
+        ],
+      });
+    }
+  },
+} as unknown as API;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const keepAlive = setInterval(() => {}, 1000);
@@ -331,4 +346,17 @@ test('switched off in the settings, the UPS services are removed and the others 
   assert.equal(sensor(accessory), undefined);
   assert.equal(battery(accessory), undefined);
   assert.equal(accessory.services.length, others);
+});
+
+test('a UPS service just added and filled is saved to the cache, once', async () => {
+  const { accessory, read } = withUps();
+  const saves = () => saved.filter((save) => save.accessory === accessory).map((save) => save.ups);
+  await read({ enable: false });
+  assert.deepEqual(saves(), []);
+  const later = withUps({}, accessory);
+  await later.read({ status: 'usb_ups_status_battery', charge: -1 });
+  assert.deepEqual(saves(), [[1, undefined]]);
+  await later.read({ status: 'usb_ups_status_battery', charge: 40 });
+  await later.read({ charge: 41 });
+  assert.deepEqual(saves(), [[1, undefined], [1, 40]]);
 });

@@ -22,7 +22,10 @@ import type { Readings, Ups } from './readings.ts';
 export const UPDATE_CHECK_MS = 6 * 3600 * 1000;
 
 /** DSM's codes after which a NAS that never had a UPS is not asked again for a while. */
-const NO_UPS_CODES = new Set([102, 103, 104, 105, 106, 107, 119]);
+const NO_UPS_CODES = new Set([102, 103, 104, 105]);
+/** DSM's codes for a session it will not take: each try logs in anew, so the UPS then waits a little, seen or not. */
+const SESSION_CODES = new Set([106, 107, 119]);
+const SESSION_WAIT_MS = 5 * 60 * 1000;
 
 /** What the dashboard is sent about one NAS. */
 export interface NasSnapshot {
@@ -72,11 +75,14 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
   #lastUpdateCheck: number | undefined;
   /** Whether a UPS has said what it is doing since the start; from then on it is asked every round. */
   #upsSeen = false;
-  /** When DSM last had no UPS to tell of; unset while it is to be asked at the next reading. */
-  #lastUpsCheck: number | undefined;
+  /** Until when DSM is not asked about a UPS; unset while it is to be asked at the next reading. */
+  #upsWaitUntil: number | undefined;
   /** What was last logged about the UPS and about failing to read it, so each change is logged once. */
   #upsNoted: string | undefined;
   #upsError: string | undefined;
+  /** Whether it was warned that the UPS was gone, or could not be read, so its return is said once. */
+  #upsGone = false;
+  #upsUnread = false;
   #upsOnBattery = false;
   /** What was last logged about whether it answers, so each change is logged once. */
   #wasReachable: boolean | undefined;
@@ -186,7 +192,7 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
       this.error = undefined;
       this.#lastUpdateCheck = undefined;
       this.upsLive = false;
-      this.#lastUpsCheck = undefined;
+      this.#upsWaitUntil = undefined;
     }
     this.emit('update');
   }
@@ -213,6 +219,11 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
       upsLive = await this.#readUps();
       const updated = before !== undefined && this.readings.version !== before;
       if (updated || this.#lastUpdateCheck === undefined || this.#now() - this.#lastUpdateCheck >= UPDATE_CHECK_MS) {
+        // The check can take long without internet, as in a power cut: tell of the UPS first.
+        if (this.#upsSeen || (upsLive && this.ups?.state !== 'none')) {
+          this.upsLive = upsLive;
+          this.emit('update');
+        }
         this.updateAvailable = readUpdate(await this.#dsm.call('SYNO.Core.Upgrade.Server', 1, 'check'));
         this.#lastUpdateCheck = this.#now();
       }
@@ -233,7 +244,7 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
 
   /** Asks DSM about a UPS if it is time to, and says whether it answered. Never fails: nothing else depends on it. */
   async #readUps(): Promise<boolean> {
-    const waiting = this.#lastUpsCheck !== undefined && this.#now() - this.#lastUpsCheck < UPDATE_CHECK_MS;
+    const waiting = this.#upsWaitUntil !== undefined && this.#now() < this.#upsWaitUntil;
     if (!this.config.sensors.ups || waiting) {
       return false;
     }
@@ -241,7 +252,12 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
       this.ups = readUps(await this.#dsm.call('SYNO.Core.ExternalDevice.UPS', 1, 'get'));
     } catch (error) {
       const code = error instanceof DsmError ? error.code : undefined;
-      this.#lastUpsCheck = !this.#upsSeen && code !== undefined && NO_UPS_CODES.has(code) ? this.#now() : undefined;
+      this.#upsWaitUntil =
+        code !== undefined && SESSION_CODES.has(code)
+          ? this.#now() + SESSION_WAIT_MS
+          : !this.#upsSeen && code !== undefined && NO_UPS_CODES.has(code)
+            ? this.#now() + UPDATE_CHECK_MS
+            : undefined;
       const message = code === undefined ? (error as Error).message : describe(code);
       if (message !== this.#upsError) {
         const line = `${this.config.name}: could not read the UPS: ${message}`;
@@ -250,14 +266,19 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
           this.#log.debug(line);
         } else {
           this.#log.warn(line);
+          this.#upsUnread = true;
         }
         this.#upsError = message;
       }
       return false;
     }
     this.#upsError = undefined;
+    if (this.#upsUnread) {
+      this.#upsUnread = false;
+      this.#log.info(`${this.config.name}: reading the UPS again`);
+    }
     this.#noteUps(this.ups);
-    this.#lastUpsCheck = !this.#upsSeen && this.ups.state === 'none' ? this.#now() : undefined;
+    this.#upsWaitUntil = !this.#upsSeen && this.ups.state === 'none' ? this.#now() + UPDATE_CHECK_MS : undefined;
     return true;
   }
 
@@ -267,6 +288,10 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
     if (upsKnown(ups) && !this.#upsSeen) {
       this.#upsSeen = true;
       this.#log.info(`${name}: UPS found${ups.name ? `: ${ups.name}` : ''}`);
+    }
+    if (upsKnown(ups) && this.#upsGone) {
+      this.#upsGone = false;
+      this.#log.info(`${name}: UPS connected again`);
     }
     // Unplugged, or switched off in DSM, is the same to the user.
     const state = ups.state === 'none' ? 'disconnected' : ups.state;
@@ -283,6 +308,7 @@ export class NasMonitor extends EventEmitter<{ update: [] }> {
       this.#upsOnBattery = false;
       this.#log.info(`${name}: UPS back on mains power`);
     } else if (state === 'disconnected' && this.#upsSeen) {
+      this.#upsGone = true;
       this.#log.warn(`${name}: UPS is no longer connected`);
     } else if (state === 'unknown') {
       this.#log.warn(`${name}: UPS status not known: ${ups.status ?? 'none given'}`);
