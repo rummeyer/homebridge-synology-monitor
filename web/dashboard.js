@@ -1,7 +1,8 @@
 /**
  * The dashboard's script: asks the plugin for every NAS every few seconds
  * and draws a section per NAS — tiles for power, temperature, CPU, memory,
- * storage, each volume, the DSM update and each drive, and the buttons.
+ * storage, the UPS if there is one, each volume, the DSM update and each
+ * drive, and the buttons.
  *
  * Everything the plugin sends is put in as text, never as HTML.
  */
@@ -22,6 +23,8 @@
     up: 'up', noMac: 'No MAC address set, so it cannot be woken.', unreachable: 'The plugin cannot be reached.',
     updated: 'Updated', lastKnown: 'Last known', noReadings: 'No readings yet', unknown: '–', noNas: 'No NAS set up yet.',
     days: 'd', hours: 'h', minutes: 'min',
+    ups: 'UPS', mains: 'On mains power', charging: 'Charging', onBattery: 'On battery', lowBattery: 'Low battery',
+    notConnected: 'Not connected', statusUnknown: 'Status unknown', about: 'about', left: 'left', ofBattery: 'on battery',
   };
 
   /** What a button says once armed, and what its message says once done. */
@@ -34,6 +37,7 @@
     cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
     memory: '<rect x="2.5" y="7" width="19" height="10" rx="1.5"/><path d="M6 7v10M10 7v10M14 7v10M18 7v10"/>',
     storage: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+    ups: '<rect x="2.5" y="7" width="17" height="10" rx="2"/><path d="M22 11v2"/><path d="M11.5 9l-2.5 3.5h4L10.5 16"/>',
     volume: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     update: '<path d="M12 4v11"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M5 20h14"/>',
     disk: '<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="10" r="3.5"/><path d="M8 17.5h.01M12 17.5h4"/>',
@@ -106,6 +110,28 @@
     return value === undefined || value === null ? T.unknown : String(value);
   }
 
+  /** The UPS's tile: its charge, what it is doing, and how long it would last. */
+  function upsTile(ups) {
+    const gone = ups.state === 'disconnected' || ups.state === 'none';
+    const onBattery = ups.state === 'battery' || ups.state === 'low';
+    const known = onBattery || ups.state === 'online';
+    const charge = known ? ups.charge : undefined;
+    const state = !ups.live ? T.lastKnown
+      : gone ? T.notConnected
+        : ups.state === 'low' ? T.lowBattery
+          : ups.state === 'battery' ? T.onBattery
+            : !known ? T.statusUnknown
+              : charge < 100 ? T.charging : T.mains;
+    const runtime = known && ups.runtimeSeconds !== undefined
+      ? `${T.about} ${uptime(ups.runtimeSeconds)} ${onBattery ? T.left : T.ofBattery}`
+      : null;
+    return tile({
+      iconName: 'ups', name: T.ups, value: number(charge), unit: charge === undefined ? '' : '%', state,
+      kind: !ups.live || !known ? 'stale' : ups.state === 'low' ? 'trouble' : ups.state === 'battery' ? 'busy' : '',
+      bar: charge, detail: [runtime, ups.name].filter(Boolean).join(' · '),
+    });
+  }
+
   function section(nas, index, controls) {
     const box = el('section');
     const on = nas.power === 'on';
@@ -139,6 +165,9 @@
         iconName: 'storage', name: T.storage, value: trouble ? '!' : '✓', state: trouble ? T.trouble : T.healthy,
         kind: trouble ? 'trouble' : stale, detail: `${r.disks.length} drive${r.disks.length === 1 ? '' : 's'}`,
       }));
+      if (nas.ups) {
+        tiles.append(upsTile(nas.ups));
+      }
       for (const volume of r.volumes) {
         tiles.append(tile({
           iconName: 'volume', name: volume.name, value: String(volume.usedPercent), unit: `% ${T.used}`,
